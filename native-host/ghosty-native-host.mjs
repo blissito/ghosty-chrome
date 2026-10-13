@@ -6,6 +6,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -76,9 +77,13 @@ if (existsSync(SOCK)) {
   } catch {}
 }
 let seq = 0;
-const server = net.createServer((sock) => {
+// Cuántas terminales abiertas trae cada `session`: cuando se cierra la última, la extensión suelta su
+// pestaña (y la cierra al rato). Así no se acumulan pestañas de agentes que ya se fueron.
+const sessionSocks = new Map();
+const onConn = (sock) => {
   let line = "";
   let authed = false;
+  const mySessions = new Set();
   // Sin el token en 3 s, fuera.
   const authTimer = setTimeout(() => !authed && sock.destroy(), 3000);
   sock.on("data", (d) => {
@@ -105,6 +110,10 @@ const server = net.createServer((sock) => {
         sock.write(`${JSON.stringify({ auth: "ok" })}\n`);
         continue;
       }
+      if (typeof req.session === "string" && req.session && !mySessions.has(req.session)) {
+        mySessions.add(req.session);
+        sessionSocks.set(req.session, (sessionSocks.get(req.session) ?? 0) + 1);
+      }
       // El id lo pone el host: dos terminales no pueden pisarse.
       const id = `n${++seq}`;
       pending.set(id, { sock, id: req.id ?? id });
@@ -112,8 +121,16 @@ const server = net.createServer((sock) => {
     }
   });
   sock.on("error", (e) => dbg(`socket error ${e.message}`));
-  sock.on("close", () => dbg(`socket close authed=${authed} pending=${line.length}`));
-});
+  sock.on("close", () => {
+    dbg(`socket close authed=${authed} pending=${line.length}`);
+    for (const session of mySessions) {
+      const n = (sessionSocks.get(session) ?? 1) - 1;
+      if (n > 0) sessionSocks.set(session, n);
+      else (sessionSocks.delete(session), toExtension({ type: "session-end", session }));
+    }
+  });
+};
+let server = net.createServer(onConn);
 // El inodo de NUESTRO socket: al salir sólo se borra si sigue siendo el nuestro. Si Chrome arranca un
 // host nuevo antes de que muera el viejo, el viejo ya no le borra el socket al nuevo.
 let sockIno = null;
@@ -124,6 +141,44 @@ server.listen(SOCK, () => {
   } catch {}
   toExtension({ type: "hello", sock: SOCK });
 });
+
+// Si alguien borró el socket (reinstalar el host, limpiar ~/.ghosty) mientras este host sigue
+// conectado a la extensión, la terminal se queda «sin puente»: se vuelve a escuchar.
+setInterval(() => {
+  if (sockIno == null || existsSync(SOCK)) return;
+  sockIno = null;
+  // Un servidor nuevo: el viejo no suelta mientras haya terminales conectadas.
+  server.close();
+  server = net.createServer(onConn);
+  server.listen(SOCK, () => {
+    try {
+      chmodSync(SOCK, 0o600);
+      sockIno = statSync(SOCK).ino;
+    } catch {}
+    dbg("socket recreado");
+  });
+}, 3000).unref();
+
+// Un host viejo no debe sobrevivir: si Chrome ya no es su padre (huérfano) o alguien instaló otro
+// archivo encima (install-host), sale y la extensión lanza el nuevo en ~1 s.
+const SELF = fileURLToPath(import.meta.url);
+const selfMtime = (() => {
+  try {
+    return statSync(SELF).mtimeMs;
+  } catch {
+    return null;
+  }
+})();
+setInterval(() => {
+  let changed = false;
+  try {
+    changed = selfMtime != null && statSync(SELF).mtimeMs !== selfMtime;
+  } catch {}
+  if (process.ppid === 1 || changed) {
+    dbg(changed ? "salgo: hay un host nuevo instalado" : "salgo: Chrome ya no es mi padre");
+    shutdown();
+  }
+}, 3000).unref();
 
 function shutdown() {
   try {

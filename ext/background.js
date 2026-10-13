@@ -23,7 +23,7 @@ const DEFAULT_GS = "http://localhost:5180";
 const GHOSTY_BROWSER_PROTOCOL = 3;
 // Qué código corre de verdad: hash del código (cambia con cada edición aunque la versión del manifest
 // no) y las capacidades, para que el agente y la persona sepan si la recarga ya tomó lo nuevo.
-const CAPABILITIES = ["tabId", "dialogs", "fileChooser", "newTabNotice", "maskSecrets", "fastNav", "sessions"];
+const CAPABILITIES = ["tabId", "dialogs", "fileChooser", "newTabNotice", "maskSecrets", "fastNav", "sessions", "sessionEnd"];
 const buildId = (async () => {
   try {
     const files = ["background.js", "tools.js", "cdp.js", "guard.js", "tools/tabs.js", "tools/computer.js", "tools/record.js"];
@@ -52,18 +52,61 @@ function publish(patch) {
 // Pestaña de cada agente: `session` (una por conversación de gs o por proceso MCP) → tabId. "" = los
 // que no mandan session (protocolo viejo). Va a storage.session porque el SW se duerme.
 const sessions = new Map();
+// Pestañas que no se acumulan. Cuando el proceso del agente se desconecta (aviso `session-end` del
+// host nativo), su pestaña queda libre al instante y se cierra a los ENDED_CLOSE_MS (margen para
+// `browser-mcp call`, que abre y cierra socket en cada llamada). Respaldo para quien no avisa
+// (conversaciones de ghosty.studio, hosts viejos): callado más de SESSION_IDLE_MS suelta la pestaña
+// y a los TAB_CLOSE_MS se cierra.
+const seen = new Map();
+const ended = new Map();
+const SESSION_IDLE_MS = 5 * 60_000;
+const TAB_CLOSE_MS = 30 * 60_000;
+const ENDED_CLOSE_MS = 2 * 60_000;
 const sessionsReady = chrome.storage.session
-  .get("sessions")
-  .then(({ sessions: s }) => {
+  .get(["sessions", "seen", "ended"])
+  .then(({ sessions: s, seen: t, ended: e }) => {
     for (const [k, v] of Object.entries(s ?? {})) if (!sessions.has(k)) sessions.set(k, v);
+    for (const [k, v] of Object.entries(t ?? {})) if (!seen.has(k)) seen.set(k, v);
+    for (const [k, v] of Object.entries(e ?? {})) if (!ended.has(k)) ended.set(k, v);
   })
   .catch(() => {});
-const saveSessions = () => chrome.storage.session.set({ sessions: Object.fromEntries(sessions) }).catch(() => {});
+const saveSessions = () => chrome.storage.session.set({ sessions: Object.fromEntries(sessions), seen: Object.fromEntries(seen), ended: Object.fromEntries(ended) }).catch(() => {});
+const touch = (session) => (seen.set(session, Date.now()), ended.delete(session), void saveSessions());
+// Un agente que se fue cuenta como callado desde siempre: su pestaña la puede tomar otro.
+const idleFor = (session) => (ended.has(session) ? Infinity : Date.now() - (seen.get(session) ?? 0));
+function forget(session) {
+  sessions.delete(session);
+  seen.delete(session);
+  ended.delete(session);
+}
+async function endSession(session) {
+  await sessionsReady;
+  if (typeof session !== "string" || !sessions.has(session)) return;
+  ended.set(session, Date.now());
+  void saveSessions();
+}
 chrome.tabs.onRemoved.addListener((tabId) => {
   let changed = false;
-  for (const [k, v] of sessions) if (v === tabId) (sessions.delete(k), (changed = true));
+  for (const [k, v] of sessions) if (v === tabId) (forget(k), (changed = true));
   if (changed) void saveSessions();
 });
+// Barrido (en la alarma): agentes callados → se olvidan; su pestaña del grupo se cierra si nadie la
+// está viendo ni la tomó otro agente.
+async function sweepSessions() {
+  await sessionsReady;
+  const gone = (k) => (ended.has(k) ? Date.now() - ended.get(k) > ENDED_CLOSE_MS : idleFor(k) > TAB_CLOSE_MS);
+  const stale = [...sessions].filter(([k]) => gone(k) && !queues.has(`s:${k}`));
+  if (!stale.length) return;
+  for (const [k] of stale) forget(k);
+  void saveSessions();
+  const live = new Set(sessions.values());
+  for (const [, tabId] of stale) {
+    if (live.has(tabId)) continue;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab || tab.active || tab.groupId === -1 || tab.groupId !== (await groupOf(tab.windowId))) continue;
+    await chrome.tabs.remove(tabId).catch(() => {});
+  }
+}
 const frame = { state: "off", tabId: null };
 let frameTimer = null;
 const running = new Map(); // id → AbortController de cada comando en vuelo
@@ -81,7 +124,7 @@ async function pickTargetTab(session) {
   const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
   const windowId = win?.id ?? (await chrome.windows.getCurrent().catch(() => null))?.id;
   if (windowId == null) return null;
-  const taken = new Set([...sessions].filter(([k]) => k !== session).map(([, v]) => v));
+  const taken = new Set([...sessions].filter(([k]) => k !== session && idleFor(k) < SESSION_IDLE_MS).map(([, v]) => v));
   const groupId = await groupOf(windowId);
   if (groupId != null) {
     const tabs = (await chrome.tabs.query({ groupId })).filter((t) => !taken.has(t.id));
@@ -95,6 +138,7 @@ async function pickTargetTab(session) {
 let picking = Promise.resolve();
 async function targetTab(session = "") {
   await sessionsReady;
+  touch(session);
   const mine = sessions.get(session);
   if (mine != null) {
     try {
@@ -107,6 +151,8 @@ async function targetTab(session = "") {
     if (again != null && (await chrome.tabs.get(again).catch(() => null))) return again;
     const id = await pickTargetTab(session);
     if (id == null) throw new Error("No hay ninguna pestaña abierta en Chrome.");
+    // Si era de un agente callado, ese agente la suelta: la pestaña es de quien la está usando.
+    for (const [k, v] of sessions) if (v === id && k !== session) forget(k);
     sessions.set(session, id);
     void saveSessions();
     void ensureInGroup(id);
@@ -117,8 +163,8 @@ async function targetTab(session = "") {
 }
 function setTargetTab(id, session = "") {
   if (frame.tabId != null && frame.tabId !== id) void paintFrame(frame.tabId, "off");
-  if (id == null) sessions.delete(session);
-  else sessions.set(session, id);
+  if (id == null) forget(session);
+  else (sessions.set(session, id), seen.set(session, Date.now()), ended.delete(session));
   void saveSessions();
 }
 
@@ -271,6 +317,7 @@ async function runCommand({ id, tool, input, client, session }, onProgress) {
     error = `tool desconocida: ${tool}`;
   } else {
     publish({ client, session: session || null, busy: tool });
+    if (session && sessions.has(session)) touch(session);
     burst++;
     clearTimeout(debuggerTimer);
     // `tabs` no pinta el borde de antemano: pedir «la actual» abriría una pestaña en blanco.
@@ -359,8 +406,20 @@ function stop() {
   if (frame.tabId != null) void markGroupBusy(frame.tabId, false);
   publish({ busy: null, stoppedAt: state.stoppedAt });
 }
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg?.type === "fx-stop") stop();
+  else if (msg?.type === "sessions-test" && sender.url?.startsWith(chrome.runtime.getURL(""))) {
+    // Sólo para el e2e (scripts/sessions-e2e.mjs), desde una página de la extensión: envejecer
+    // agentes y barrer sin esperar 30 min.
+    (async () => {
+      await sessionsReady;
+      for (const [k, min] of Object.entries(msg.age ?? {})) seen.set(k, Date.now() - min * 60_000);
+      for (const [k, min] of Object.entries(msg.ended ?? {})) ended.has(k) && ended.set(k, Date.now() - min * 60_000);
+      if (msg.sweep) await sweepSessions();
+      reply({ sessions: Object.fromEntries(sessions), ended: Object.fromEntries(ended) });
+    })();
+    return true;
+  }
   else if (msg?.type === "relay-cmd") {
     handleCommand(msg.cmd).then(reply, (e) => reply({ id: msg.cmd.id, error: e.message }));
     return true; // respuesta asíncrona
@@ -433,6 +492,7 @@ function connectNative() {
       publish({ native: true });
       return;
     }
+    if (msg?.type === "session-end") return void endSession(msg.session);
     if (msg?.type === "tools") return port.postMessage({ id: msg.id, result: toolList });
     if (msg?.type === "status") {
       return port.postMessage({ id: msg.id, result: { connected: true, via: "native", version: chrome.runtime.getManifest().version, build: await buildId, capabilities: CAPABILITIES, protocol: GHOSTY_BROWSER_PROTOCOL, gs: { status: state.status, email: state.email }, lastStep: state.lastStep, busy: state.busy } });
@@ -477,6 +537,7 @@ async function ensureOffscreen() {
 chrome.alarms.create("ghosty-relay", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name !== "ghosty-relay") return;
+  void sweepSessions();
   void ensureOffscreen().then(() => chrome.runtime.sendMessage({ type: "relay-wake" }).catch(() => {}));
   connectNative();
 });
