@@ -2,11 +2,14 @@
 """Arma store/build/ext y store/ghosty.zip a partir de ext/ (desarrollo).
 
 Cambios de la build de tienda:
-- versión 1.0.0 (gs no mira la versión: exige el PROTOCOLO `GHOSTY_BROWSER_PROTOCOL`, que es el mismo), sin `key` (la tienda asigna su id), gs = https://www.ghosty.studio;
+- versión de store/VERSION, la ÚNICA fuente de la versión de tienda (gs no mira la versión: exige el
+  PROTOCOLO `GHOSTY_BROWSER_PROTOCOL`), sin `key` (la tienda asigna su id), gs = https://www.ghosty.studio;
 - sin localhost: ni en externally_connectable ni en el código;
 - sin la tool `evaluate` ni `cdp.evaluate` («código remoto: No»), y el Playwright vendorizado con
   `evaluate`/`eval`/`extend` anulados.
-Uso: python3 store/make-build.py
+Uso: python3 store/make-build.py          rearma la versión de store/VERSION (mismo envío)
+     python3 store/make-build.py --bump   envío NUEVO a la tienda: sube el parche y lo guarda
+Protocolo completo: RELEASE.md.
 """
 import json, os, re, shutil, subprocess, sys
 
@@ -15,6 +18,12 @@ SRC = os.path.join(ROOT, "ext")
 OUT = os.path.join(ROOT, "store", "build", "ext")
 ZIP = os.path.join(ROOT, "store", "ghosty.zip")
 PROD = "https://www.ghosty.studio"
+VERSION_FILE = os.path.join(ROOT, "store", "VERSION")
+version = open(VERSION_FILE).read().strip()
+if "--bump" in sys.argv:
+    a, b, c = (int(x) for x in version.split("."))
+    version = f"{a}.{b}.{c + 1}"
+    open(VERSION_FILE, "w").write(version + "\n")
 
 def edit(rel, pairs):
     p = os.path.join(OUT, rel)
@@ -29,7 +38,7 @@ shutil.rmtree(OUT, ignore_errors=True)
 shutil.copytree(SRC, OUT, ignore=shutil.ignore_patterns(".DS_Store"))
 
 m = json.load(open(os.path.join(OUT, "manifest.json")))
-m["version"] = "1.0.2"
+m["version"] = version
 m["name"] = "Ghosty"
 m.pop("key", None)
 m["externally_connectable"]["matches"] = [x for x in m["externally_connectable"]["matches"] if "localhost" not in x]

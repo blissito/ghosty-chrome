@@ -48,3 +48,5 @@ node scripts/security-e2e.mjs      # inyección de instrucciones y confirmacione
 ```
 
 Cargar en desarrollo: `chrome://extensions` → Modo de desarrollador → Cargar descomprimida → `ext/`.
+
+Updates a la tienda, versión y host nativo: [RELEASE.md](RELEASE.md) (una sola fuente de verdad por cosa).

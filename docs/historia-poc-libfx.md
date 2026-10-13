@@ -1,7 +1,7 @@
 # ghosty-chrome — Ghosty en Chrome: clon de Claude in Chrome sobre libfx
 
 ## 1.1 (2026-10-04) — guía de prueba en `PROBAR.md`
-- `externally_connectable` (/c se empareja sola), `nativeMessaging` (host `native-host/` + `scripts/install-native-host.sh`),
+- `externally_connectable` (/c se empareja sola), `nativeMessaging` (host en `ghosty-studio/packages/browser-mcp/native-host/`, instalado con `scripts/install-native-host.sh`),
   `webNavigation`, `notifications` («terminé», «inicia sesión en X»), `commands` (⌘⇧G panel, ⌘⇧K detener), `downloads` (GIF).
 - Sin vibración: capturas sin `clip/scale` de CDP (recorte con OffscreenCanvas) y depurador pegado toda la tarea (se suelta a 30 s).
 - Snapshot podado + incremental: clone-test 13/13, snapshot ≈1,690 → ≈818 tokens, $0.0146 → $0.0125 (`evidencia/clone/clone-results-poda.json`).
