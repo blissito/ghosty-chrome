@@ -24,4 +24,8 @@ La versión de `ext/manifest.json` (1.4.0) es sólo de desarrollo; la de tienda 
    Si hay una revisión en curso, cancelarla reinicia la fila: decidirlo antes.
 6. Si se tocó el host nativo: publicar `@ghostystudio/browser-mcp` (subir `version` en su
    `package.json`) para que llegue a todos; sin eso sólo se nota en la máquina de desarrollo.
-7. Si cambió algo visible para el agente o la persona: docs es/en en ghosty-studio y deploy.
+7. Si cambió algo visible para el agente o la persona: docs es/en en ghosty-studio, README de
+   browser-mcp y la skill `public/skills/ghosty-browser/SKILL.md` (subir su `version`); push a main
+   de ghosty-studio = deploy, y luego `npm run skills:publish` (es manual).
+8. Nota: /c no usa browser-mcp (habla con la extensión por el relay de gs); a /c le llegan los
+   cambios con la extensión nueva, a la terminal con browser-mcp nuevo.
