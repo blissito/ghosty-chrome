@@ -1067,6 +1067,9 @@ export function buildTools(host) {
     if (notes.chooser) head.push("📎 La acción abrió el selector de archivos (no se mostró a la persona): llama file_upload con las rutas absolutas, sin target, para llenarlo.");
     // Con un diálogo nativo abierto la página no contesta: no hay snapshot que tomar.
     if (pending) return [...head, nativeDialogNote(pending)].join("\n");
+    // A media corrida de un lote: sólo el renglón y los avisos; el snapshot va en el último paso
+    // (si apareció un diálogo, sí: el lote se corta ahí y el agente necesita sus refs).
+    if (host.isQuiet?.(tabId) && !notes.dialogs.length) return head.join("\n");
     const snap = await snapshot(tabId, { diff: true });
     const full = lastSnap.get(tabId)?.yaml ?? snap;
     const refOf = (label) => new RegExp(`"${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/"/g, "'")}"[^\\n]*?\\[ref=((?:f\\d+)?e\\d+)\\]`).exec(full)?.[1];

@@ -23,7 +23,7 @@ const DEFAULT_GS = "http://localhost:5180";
 const GHOSTY_BROWSER_PROTOCOL = 3;
 // Qué código corre de verdad: hash del código (cambia con cada edición aunque la versión del manifest
 // no) y las capacidades, para que el agente y la persona sepan si la recarga ya tomó lo nuevo.
-const CAPABILITIES = ["tabId", "dialogs", "fileChooser", "newTabNotice", "maskSecrets", "fastNav", "sessions", "sessionEnd"];
+const CAPABILITIES = ["tabId", "dialogs", "fileChooser", "newTabNotice", "maskSecrets", "fastNav", "sessions", "sessionEnd", "batch"];
 const buildId = (async () => {
   try {
     const files = ["background.js", "tools.js", "cdp.js", "guard.js", "tools/tabs.js", "tools/computer.js", "tools/record.js"];
@@ -168,9 +168,12 @@ function setTargetTab(id, session = "") {
   void saveSessions();
 }
 
+// Pestañas a media corrida de un lote: sus acciones no toman snapshot (sólo el último paso).
+const quietTabs = new Set();
 const tools = buildTools({
   targetTab,
   setTargetTab,
+  isQuiet: (tabId) => quietTabs.has(tabId),
   signal: () => null, // cada llamada trae su propia señal (ver runCommand)
   complete: async ({ system, user }) => {
     // Sin conexión con Ghosty Studio (vía nativa sin sesión) no se espera: `find` busca local.
@@ -185,6 +188,28 @@ const tools = buildTools({
   images,
   frame,
   recorder,
+});
+// Modo lote: varios pasos en UNA llamada (como `browser_batch` de Claude in Chrome). Lo corre
+// runBatch, no un execute: cada paso pasa por runCommand con sus topes, avisos y puertas.
+const BATCH_MAX = 20;
+tools.push({
+  name: "batch",
+  description:
+    "Corre varias tools en UNA llamada, en orden, cuando ya sabes los siguientes pasos (navegar, escribir, clic, esperar, leer). Mucho más rápido que llamarlas una por una. Cada paso es {name, input} con el input exacto de esa tool. Se detiene en el primer error, en una confirmación pendiente, en un login, captcha o pago, y si la página cambió y el siguiente paso usa un ref viejo: después de navigate o de un clic que cambia de página, apunta con text o selector, no con ref. Sólo el último paso regresa snapshot. Usa wait_for como verificación (si el texto no aparece, el lote se corta). No se anida.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      actions: {
+        type: "array",
+        minItems: 1,
+        maxItems: BATCH_MAX,
+        description: 'Pasos en orden. Ej.: [{"name":"navigate","input":{"url":"https://…"}},{"name":"type","input":{"selector":"input[name=q]","text":"hoy","submit":true}},{"name":"wait_for","input":{"text":"resultados"}},{"name":"get_page_text","input":{}}]',
+        items: { type: "object", properties: { name: { type: "string" }, input: { type: "object" } }, required: ["name"] },
+      },
+      tabId: { type: "number", description: "Pestaña de todo el lote (cada paso puede traer la suya). Sin él, la pestaña del agente." },
+    },
+    required: ["actions"],
+  },
 });
 const byName = new Map(tools.map((t) => [t.name, t]));
 const toolList = tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
@@ -307,7 +332,71 @@ const PHASE = {
   gif_creator: "armando el GIF",
   tabs: "abriendo la pestaña",
 };
+const REF = /^(f\d+)?e\d+$/;
+// Captcha o 2FA: sólo la persona los resuelve, el lote se corta. Los avisos de login y de pagos o
+// acuerdos pasan en la respuesta sin cortar: la puerta de confirmación ya frena lo irreversible.
+const CHALLENGE = /\n\n\[La página (muestra un captcha|pide un código de verificación)/;
+async function runBatch({ id, input, client, session }, onProgress) {
+  const t0 = Date.now();
+  const actions = Array.isArray(input?.actions) ? input.actions : [];
+  if (!actions.length || actions.length > BATCH_MAX) return { id, error: `batch: actions debe traer de 1 a ${BATCH_MAX} pasos` };
+  const steps = actions.map((a) => ({ name: String(a?.name ?? "").replace(/^browser_/, ""), input: a?.input && typeof a.input === "object" ? { ...a.input } : {} }));
+  if (steps.some((s) => s.name === "batch")) return { id, error: "batch no se anida" };
+  const unknown = steps.find((s) => !byName.has(s.name));
+  if (unknown) return { id, error: `batch: tool desconocida «${unknown.name}»; no corrió ningún paso` };
+  const tabId = input.tabId != null ? Number(input.tabId) : await targetTab(session).catch(() => null);
+  if (tabId == null) return { id, error: "No hay ninguna pestaña abierta en Chrome." };
+  const out = [];
+  const images = [];
+  const notes = new Set();
+  let stop = null;
+  let ran = 0;
+  for (let i = 0; i < steps.length && !stop; i++) {
+    const { name, input: stepInput } = steps[i];
+    if (stepInput.tabId == null) stepInput.tabId = tabId;
+    const tab = Number(stepInput.tabId);
+    const last = i === steps.length - 1;
+    const urlOf = () => chrome.tabs.get(tab).then((t) => t.pendingUrl || t.url, () => null);
+    const before = await urlOf();
+    try {
+      onProgress?.({ progress: i + 1, total: steps.length, message: `batch: paso ${i + 1}/${steps.length} (${name})` });
+    } catch {}
+    if (!last) quietTabs.add(tab);
+    let r;
+    try {
+      r = await runCommand({ id: `${id}.${i + 1}`, tool: name, input: stepInput, client, session }, (p) => onProgress?.({ ...p, message: `paso ${i + 1}/${steps.length}: ${p.message}` }));
+    } finally {
+      quietTabs.delete(tab);
+    }
+    ran++;
+    const res = r.result;
+    let text;
+    if (res?.type === "libfx.tool-result") (text = res.text ?? ""), images.push(...(res.images ?? []));
+    else text = typeof res === "string" ? res : res == null ? "" : JSON.stringify(res, null, 1);
+    // Un aviso de la página («pide iniciar sesión…») se dice una vez por lote, no en cada paso.
+    text = text.replace(/\n\n\[La página [^\]]*\]/g, (note) => (notes.has(note) ? "" : (notes.add(note), note)));
+    const err = r.error ?? (res && typeof res === "object" && res.error);
+    out.push(`── ${i + 1}/${steps.length} ${name} ${err ? "✗" : "✓"}\n${err ? String(err) : text}`.trimEnd());
+    if (err) stop = `el paso ${i + 1} (${name}) falló`;
+    else if (res?.needs_confirmation) stop = `el paso ${i + 1} (${name}) necesita el sí de la persona`;
+    else if (CHALLENGE.test(text) || res?.challenge) stop = `el paso ${i + 1} (${name}) necesita a la persona (captcha o código)`;
+    else if (/⚠️ (Apareció un diálogo|La página abrió|La acción abrió)|📎 La acción abrió el selector/.test(text)) stop = `el paso ${i + 1} (${name}) abrió un diálogo o el selector de archivos`;
+    else if (!last) {
+      // Un ref es válido hasta que cambia la página (patrón de browser-use): con text/selector se sigue.
+      const next = steps[i + 1].input;
+      const usesRef = [next.target, next.ref].some((t) => REF.test(String(t ?? "").trim()));
+      const changed = (await urlOf()) !== before || text.includes("↗ La acción abrió una pestaña nueva");
+      if (usesRef && changed) stop = `la página cambió tras el paso ${i + 1} y el paso ${i + 2} usa un ref viejo («${next.target ?? next.ref}»): lee la página (read_page) o apunta con text/selector`;
+    }
+  }
+  const head = `Lote: ${ran}/${steps.length} pasos en ${Date.now() - t0} ms${stop ? ` · se detuvo: ${stop}.${ran < steps.length ? ` ${ran + 1 === steps.length ? `El paso ${ran + 1} no corrió` : `Los pasos ${ran + 1}–${steps.length} no corrieron`}.` : ""}` : ""}`;
+  const tail = stop && ran < steps.length ? "\n(sin snapshot: llama read_page antes de seguir)" : "";
+  const text = [head, ...out].join("\n") + tail;
+  return { id, result: images.length ? { type: "libfx.tool-result", text, images } : text };
+}
+
 async function runCommand({ id, tool, input, client, session }, onProgress) {
+  if (tool === "batch") return runBatch({ id, input, client, session }, onProgress);
   const t0 = Date.now();
   let result;
   let error;
