@@ -222,6 +222,7 @@ async function frameOn(tabHint, session) {
   if (frame.tabId != null && frame.tabId !== tabId) void paintFrame(frame.tabId, "off");
   frame.state = "work";
   frame.tabId = tabId;
+  publish({ tabId }); // el panel muestra qué pestaña controla
   void paintFrame(tabId, "work");
   void markGroupBusy(tabId, true);
 }
