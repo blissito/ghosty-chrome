@@ -155,7 +155,9 @@ export function computerTools({ confirmGate, host, cdp, exec, guardTab, cursor, 
         const src = String(fn ?? code ?? "");
         // Con target, el elemento se marca en el DOM y la función lo recibe en el mundo de la página.
         const sel = target ? (await resolveTarget(tabId, { target })).selector : null;
-        const expr = `(async () => { const __v = (${src}); const __el = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : "undefined"}; return typeof __v === "function" ? await __v(__el) : await __v; })()`;
+        // Lo que lance el código se relanza como Error «nombre: mensaje»: CDP describe un error de una clase
+        // propia (o un objeto lanzado) sólo con el nombre de su clase, minificada en apps grandes: «t».
+        const expr = `(async () => { const __v = (${src}); const __el = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : "undefined"}; try { return typeof __v === "function" ? await __v(__el) : await __v; } catch (e) { let m; try { m = e?.message ?? JSON.stringify(e); } catch { m = String(e); } throw new Error(\`\${(e?.constructor?.name !== "Object" && e?.constructor?.name) || e?.name || typeof e}: \${m}\`); } })()`;
         let r = await waitForCompletion(tabId, () => cdp.evaluate(tabId, expr));
         // Varias sentencias sueltas (no una expresión ni una función): se evalúan tal cual.
         if (!r.ok && /SyntaxError/.test(r.error ?? "")) r = await cdp.evaluate(tabId, src);

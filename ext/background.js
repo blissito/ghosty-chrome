@@ -34,6 +34,8 @@ const buildId = (async () => {
     return "?";
   }
 })();
+// Qué build es: la de la tienda o una cargada sin empaquetar. getSelf no pide el permiso `management`.
+const channel = chrome.management.getSelf().then((me) => (me.installType === "development" ? "desarrollo" : "tienda")).catch(() => "?");
 // Los ÚNICOS servidores a los que la extensión se conecta (de ahí le llegan los comandos). Un servidor
 // ajeno pegado en el panel o pedido por una página tendría el navegador entero: no se acepta.
 const ALLOWED_GS = ["https://www.ghosty.studio", "http://localhost:5180"];
@@ -585,7 +587,7 @@ function connectNative() {
     if (msg?.type === "session-end") return void endSession(msg.session);
     if (msg?.type === "tools") return port.postMessage({ id: msg.id, result: toolList });
     if (msg?.type === "status") {
-      return port.postMessage({ id: msg.id, result: { connected: true, via: "native", version: chrome.runtime.getManifest().version, build: await buildId, capabilities: CAPABILITIES, protocol: GHOSTY_BROWSER_PROTOCOL, gs: { status: state.status, email: state.email }, lastStep: state.lastStep, busy: state.busy } });
+      return port.postMessage({ id: msg.id, result: { connected: true, via: "native", version: chrome.runtime.getManifest().version, build: await buildId, channel: await channel, tools: toolList.map((t) => t.name), capabilities: CAPABILITIES, protocol: GHOSTY_BROWSER_PROTOCOL, gs: { status: state.status, email: state.email }, lastStep: state.lastStep, busy: state.busy } });
     }
     if (msg?.tool) {
       const r = await handleCommand({ id: msg.id, tool: msg.tool, input: msg.input ?? {}, client: msg.client ?? "Ghosty (terminal)", session: msg.session }, (p) => {
