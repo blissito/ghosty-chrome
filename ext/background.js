@@ -17,8 +17,8 @@ import { pageChallenge, pageCommitments } from "./guard.js";
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
 const DEFAULT_GS = "http://localhost:5180";
-// Protocolo con gs (NO la versión del manifest: la tienda sale como 1.0.0 y desarrollo como 1.4.0 con el
-// mismo código). gs rechaza con «Actualiza» lo que esté debajo de su mínimo (/api/browser/version).
+// Protocolo con gs (NO la versión del manifest: tienda y desarrollo comparten versión, la de store/VERSION,
+// y una copia vieja puede tener cualquier número). gs rechaza con «Actualiza» lo que esté debajo de su mínimo (/api/browser/version).
 //   3 = puerta de confirmación, headers x-ghosty-ext*, emparejamiento con prueba (2026-10-04).
 const GHOSTY_BROWSER_PROTOCOL = 3;
 // Qué código corre de verdad: hash del código (cambia con cada edición aunque la versión del manifest

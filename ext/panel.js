@@ -45,7 +45,11 @@ const mask = (s) => s.replace(/btr_[A-Za-z0-9_-]+/g, "btr_•••••••�
 if (!/Mac/i.test(navigator.userAgentData?.platform ?? navigator.platform)) {
   for (const k of document.querySelectorAll("kbd")) k.textContent = { "⌘": "Ctrl", "⇧": "Shift" }[k.textContent] ?? k.textContent;
 }
+// Tienda y desarrollo llevan la misma versión (store/make-build.py): la de desarrollo se marca aquí.
 $("version").textContent = `Ghosty ${chrome.runtime.getManifest().version}`;
+chrome.management.getSelf().then((me) => {
+  if (me.installType === "development") $("version").textContent += " · desarrollo";
+}, () => {});
 
 let last = null;
 let shownTab = null;

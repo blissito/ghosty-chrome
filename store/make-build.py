@@ -2,11 +2,14 @@
 """Arma store/build/ext y store/ghosty.zip a partir de ext/ (desarrollo).
 
 Cambios de la build de tienda:
-- versión de store/VERSION, la ÚNICA fuente de la versión de tienda (gs no mira la versión: exige el
+- versión de store/VERSION, la ÚNICA fuente de la versión (gs no mira la versión: exige el
   PROTOCOLO `GHOSTY_BROWSER_PROTOCOL`), sin `key` (la tienda asigna su id), gs = https://www.ghosty.studio;
 - sin localhost: ni en externally_connectable ni en el código;
 - sin la tool `evaluate` ni `cdp.evaluate` («código remoto: No»), y el Playwright vendorizado con
   `evaluate`/`eval`/`extend` anulados.
+La versión de desarrollo (ext/manifest.json) también la escribe este script con la de store/VERSION:
+nadie la edita a mano. Tienda y desarrollo comparten número y se distinguen por `channel` y `build` en
+browser_status. Como sólo `--bump` sube store/VERSION, nunca se envía un número repetido o menor.
 Uso: python3 store/make-build.py          rearma la versión de store/VERSION (mismo envío)
      python3 store/make-build.py --bump   envío NUEVO a la tienda: sube el parche y lo guarda
 Protocolo completo: RELEASE.md.
@@ -24,6 +27,17 @@ if "--bump" in sys.argv:
     a, b, c = (int(x) for x in version.split("."))
     version = f"{a}.{b}.{c + 1}"
     open(VERSION_FILE, "w").write(version + "\n")
+
+# Desarrollo = misma versión que la tienda. Se sincroniza siempre en este sentido (VERSION → manifest).
+DEV_MANIFEST = os.path.join(SRC, "manifest.json")
+dev = open(DEV_MANIFEST).read()
+dev_version = json.loads(dev)["version"]
+if dev_version != version:
+    new_dev, n = re.subn(r'("version":\s*")[^"]+(")', rf"\g<1>{version}\g<2>", dev, count=1)
+    if n != 1 or json.loads(new_dev)["version"] != version:
+        sys.exit("✗ no pude escribir la versión en ext/manifest.json")
+    open(DEV_MANIFEST, "w").write(new_dev)
+    print(f"✓ ext/manifest.json sincronizado a {version} (traía {dev_version})")
 
 def edit(rel, pairs):
     p = os.path.join(OUT, rel)

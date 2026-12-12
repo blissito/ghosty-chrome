@@ -10,7 +10,7 @@ se lee de la fuente y se imita.
 | Protocolo con gs | `GHOSTY_BROWSER_PROTOCOL` en `ext/background.js` | gs (`app/lib/browser-relay.server.ts`) |
 | Docs públicos | `ghosty-studio/app/docs/{es/navegador,en/browser}.md` | README sólo enlaza |
 
-La versión de `ext/manifest.json` (1.4.0) es sólo de desarrollo; la de tienda sale de `store/VERSION`.
+`ext/manifest.json` lleva la misma versión que `store/VERSION`: la escribe `make-build.py`, nadie la edita a mano. Tienda y desarrollo se distinguen por `channel` y `build` en `browser_status` (y el panel dice «· desarrollo»).
 
 ## Envío nuevo a la tienda
 1. Ver en la ficha (Panel del desarrollador → Paquete) la versión publicada y si hay una en revisión.
