@@ -1,3 +1,4 @@
+import { splitSources, uploadFromUrls } from "./remote-file.js";
 // `computer` (mouse y teclado por coordenadas, como computer use) y las de DevTools: JavaScript,
 // consola, red y archivos. Todo por CDP (`cdp.js`): eventos *trusted*, iguales a los de una persona.
 //
@@ -211,21 +212,39 @@ export function computerTools({ confirmGate, host, cdp, exec, guardTab, cursor, 
     },
     {
       name: "file_upload",
-      description: "Upload one or multiple files (rutas locales) en un <input type=file>, sin abrir el selector. Pasa como target el ref del input de la sección «Subir archivos» de read_page (también lista los inputs OCULTOS que TikTok/YouTube esconden tras un botón). Sin target: llena el selector que acaba de abrir un clic (interceptado, la persona no lo ve) o, si no hubo, el primer input de la página. Para capturas usa attach_image.",
+      description: "Upload one or multiple files en un <input type=file>, sin abrir el selector. paths: rutas absolutas de ESTA computadora, o ligas https (p. ej. la liga firmada de un archivo de tu caja en la nube): la extensión baja la liga (máx. 500 MB, sin cookies; sólo https público) y la pone en el input. Pasa como target el ref del input de la sección «Subir archivos» de read_page (también lista los inputs OCULTOS que TikTok/YouTube esconden tras un botón). Sin target: llena el selector que acaba de abrir un clic (interceptado, la persona no lo ve) o, si no hubo, el primer input de la página. Para capturas usa attach_image.",
       inputSchema: {
         type: "object",
         properties: {
-          paths: { type: "array", items: { type: "string" }, description: "The absolute paths to the files to upload. Can be single file or multiple files." },
+          paths: { type: "array", items: { type: "string" }, description: "Rutas absolutas locales o ligas https. Can be single file or multiple files. No mezcles rutas y ligas en la misma llamada." },
+          url: { type: "string", description: "Liga https del archivo (alternativa a paths). Úsala si el archivo está en tu caja/almacenamiento y no en la computadora de la persona." },
+          name: { type: "string", description: "Nombre con extensión para el archivo bajado de una liga (p. ej. video.mp4). Opcional: por defecto sale de la liga." },
           target: { type: "string", description: "Exact target element reference from the page snapshot, or a unique element selector" },
         },
-        required: ["paths"],
       },
-      execute: timed("file_upload", async ({ paths, target, ref, selector }, call) => {
+      execute: timed("file_upload", async ({ paths, url, urls, name, target, ref, selector }, call) => {
         const tabId = await guardTab(call);
-        const files = (paths ?? []).map(String).filter((p) => p.startsWith("/") || /^[A-Z]:\\/.test(p));
-        if (!files.length) return { error: "paths debe traer rutas absolutas." };
+        const { links, locals } = splitSources({ paths, url, urls });
+        if (links.length && locals.length) return { error: "No mezcles rutas locales y ligas en la misma llamada: haz una llamada para cada tipo." };
+        const chooser = !(target ?? ref ?? selector) ? cdp.pendingChooser(tabId) : null;
+        if (links.length) {
+          // Liga: se baja en trozos y el File se arma dentro de la página (DataTransfer + input/change).
+          const sel = chooser ? null : target ?? ref ? (await resolveTarget(tabId, { target: target ?? ref })).selector : selector ?? "input[type=file]";
+          if (sel) await cursor(tabId, "move", { selector: sel, label: "bajando archivo…", ring: true });
+          try {
+            const node = await cdp.nodeCaller(tabId, chooser ? { backendNodeId: chooser.backendNodeId } : { selector: sel });
+            const r = await uploadFromUrls(links, { name, signal: call?.signal, call: node });
+            if (cdp.pendingChooser(tabId)) await cdp.clearChooser(tabId).catch(() => {});
+            return { ok: true, files: r.files, from: links.map((l) => l.split("?")[0]), ...(chooser ? { via: "selector interceptado" } : {}) };
+          } catch (e) {
+            const why = e?.name === "AbortError" ? "se canceló la descarga" : e.message;
+            return { error: `No pude subir desde la liga (${why}). Si el sitio no acepta el archivo así, revisa con read_page que el input sea el correcto.` };
+          }
+        }
+        const files = locals.filter((p) => p.startsWith("/") || /^[A-Z]:\\/.test(p));
+        if (!files.length) return { error: "paths debe traer rutas absolutas o ligas https (o usa url)." };
         // El clic anterior abrió el selector (interceptado): se llena ése, sin buscar el input.
-        if (!(target ?? ref ?? selector) && cdp.pendingChooser(tabId)) {
+        if (chooser) {
           try {
             await cdp.fillChooser(tabId, files);
           } catch (e) {
@@ -239,7 +258,7 @@ export function computerTools({ confirmGate, host, cdp, exec, guardTab, cursor, 
           await cdp.setFileInputFiles(tabId, sel, files);
           if (cdp.pendingChooser(tabId)) await cdp.fillChooser(tabId, files).catch(() => {});
         } catch (e) {
-          return { error: `No pude poner el archivo (${e.message}). Alternativa: attach_image con source 'url' o 'screenshot'.` };
+          return { error: `No pude poner el archivo (${e.message}). Si el archivo no está en esta computadora, pasa su liga https en url. Para imágenes: attach_image con source 'url' o 'screenshot'.` };
         }
         return { ok: true, files };
       }),

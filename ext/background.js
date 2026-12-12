@@ -23,7 +23,7 @@ const DEFAULT_GS = "http://localhost:5180";
 const GHOSTY_BROWSER_PROTOCOL = 3;
 // Qué código corre de verdad: hash del código (cambia con cada edición aunque la versión del manifest
 // no) y las capacidades, para que el agente y la persona sepan si la recarga ya tomó lo nuevo.
-const CAPABILITIES = ["tabId", "dialogs", "fileChooser", "newTabNotice", "maskSecrets", "fastNav", "sessions", "sessionEnd", "batch"];
+const CAPABILITIES = ["tabId", "dialogs", "fileChooser", "newTabNotice", "maskSecrets", "fastNav", "sessions", "sessionEnd", "batch", "uploadUrl"];
 const buildId = (async () => {
   try {
     const files = ["background.js", "tools.js", "cdp.js", "guard.js", "tools/tabs.js", "tools/computer.js", "tools/record.js"];
@@ -317,6 +317,8 @@ function handleCommand(cmd, onProgress) {
 function timeoutFor(tool, input) {
   if (tool === "wait_for") return (Math.min(30, Number(input?.time) || 0) + 35) * 1000;
   if (tool === "computer" && input?.action === "wait") return (Math.min(10, Number(input?.duration) || 1) + 15) * 1000;
+  // Subir desde una liga baja el archivo antes (hasta 500 MB): 4 min.
+  if (tool === "file_upload" && /^https?:\/\//i.test([input?.url, ...(Array.isArray(input?.paths) ? input.paths : [])].filter(Boolean).join(" ").trim())) return 240_000;
   if (/^(gif_creator|file_upload|navigate|navigate_back|tabs)$/.test(tool)) return 60_000;
   if (tool === "find") return 25_000;
   return 45_000;

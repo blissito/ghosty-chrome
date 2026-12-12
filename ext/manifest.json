@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Ghosty",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Conecta tu Chrome con tu agente de Ghosty Studio: navega, llena formularios y opera sitios con tu sesión, desde el chat o la app.",
   "permissions": [
     "sidePanel",

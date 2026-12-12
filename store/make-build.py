@@ -80,7 +80,7 @@ open(p, "w").write(s[:a] + s[b:])
 p = os.path.join(OUT, "cdp.js")
 s = open(p).read()
 a = s.index("export async function evaluate(tabId, expression) {")
-b = s.index("/** Pone archivos LOCALES")
+b = s.index("// ── Nodos y archivos ──")
 open(p, "w").write(s[:a] + s[b:])
 edit("vendor/playwright/injected.js", [
     ("    let result = this.global.eval(expression);", '    throw new Error("evaluate deshabilitado en la build de la tienda");'),

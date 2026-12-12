@@ -345,6 +345,35 @@ export async function evaluate(tabId, expression) {
   return { ok: true, type: r.result.type, value: r.result.value ?? r.result.description ?? null };
 }
 
+// ── Nodos y archivos ──
+
+/**
+ * Corre `fn` en la página con this = el nodo (por selector o por el backendNodeId de un selector
+ * interceptado). Regresa una función `call(fn, args)` atada a ese nodo.
+ */
+export async function nodeCaller(tabId, { selector, backendNodeId }) {
+  let params = { backendNodeId };
+  if (selector) {
+    const { root } = await send(tabId, "DOM.getDocument", { depth: 0 });
+    const { nodeId } = await send(tabId, "DOM.querySelector", { nodeId: root.nodeId, selector });
+    if (!nodeId) throw new Error(`No encontré ${selector}`);
+    params = { nodeId };
+  }
+  const { object } = await send(tabId, "DOM.resolveNode", params);
+  return async (fn, args = []) => {
+    const r = await send(tabId, "Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: String(fn), arguments: args.map((value) => ({ value })), awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description?.split("\n")[0] ?? r.exceptionDetails.text);
+    return r.result?.value;
+  };
+}
+
+/** Se llenó el selector interceptado por otro camino (liga): se olvida y se apaga la intercepción. */
+export async function clearChooser(tabId) {
+  const st = attached.get(tabId);
+  if (st) st.chooser = null;
+  await interceptChooser(tabId, false);
+}
+
 /** Pone archivos LOCALES (rutas absolutas) en un <input type=file> elegido por selector. */
 export async function setFileInputFiles(tabId, selector, files) {
   const { root } = await send(tabId, "DOM.getDocument", { depth: 0 });
