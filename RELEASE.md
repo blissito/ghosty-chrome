@@ -20,7 +20,9 @@ se lee de la fuente y se imita.
 3. `python3 store/make-build.py --bump` → sube el parche en `store/VERSION` y arma `store/ghosty.zip`.
    (Sin `--bump` sólo rearma la misma versión, p. ej. para corregir el zip antes de enviarlo.)
 4. Commit en el mismo momento: `store/VERSION` + código + docs. El repo siempre coincide con lo enviado.
-5. La persona sube el zip y da «Enviar a revisión» (ninguna extensión puede tocar la Web Store).
+5. `store/publish.sh submit` sube el zip y lo envía a revisión; `store/publish.sh status` dice la versión publicada y
+   la enviada. Si ya hay una en revisión, no la toca. Usa una cuenta de servicio (config fuera del repo).
+   A mano, si la API falla: la persona sube el zip y da «Enviar a revisión» (ninguna extensión puede tocar la Web Store).
    Si hay una revisión en curso, cancelarla reinicia la fila: decidirlo antes.
 6. Si se tocó el host nativo: publicar `@ghostystudio/browser-mcp` (subir `version` en su
    `package.json`) para que llegue a todos; sin eso sólo se nota en la máquina de desarrollo.
